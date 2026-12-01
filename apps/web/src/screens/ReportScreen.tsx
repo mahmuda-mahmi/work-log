@@ -33,6 +33,11 @@ import {
   frequentStatusesApi,
   reportsApi,
 } from '../api/client.js';
+import {
+  buildCategoryOptions,
+  CategorySelectField,
+  TitleSelectField,
+} from '../components/CategoryTitleFields.js';
 import { EntryComposer } from '../components/EntryComposer.js';
 import { ReportPreview } from '../components/ReportPreview.js';
 import { appendStatusSuggestion, StatusSuggestionChips } from '../components/StatusSuggestions.js';
@@ -71,6 +76,8 @@ interface EditingGroupState {
   groupId: string;
   categoryName: string;
   titleName: string;
+  isCustomCategory: boolean;
+  isCustomTitle: boolean;
 }
 
 interface QuickAddState {
@@ -198,17 +205,7 @@ export function ReportScreen({ session }: ReportScreenProps) {
   const dictionary = workspaceQuery.data?.dictionary ?? [];
   const members = workspaceQuery.data?.members ?? [];
 
-  const activeCategories = useMemo(
-    () =>
-      dictionary
-        .filter((c) => c.isActive)
-        .map((c) => ({
-          ...c,
-          titles: c.titles.filter((t) => t.isActive),
-        }))
-        .filter((c) => c.titles.length > 0),
-    [dictionary],
-  );
+  const activeCategories = useMemo(() => buildCategoryOptions(dictionary), [dictionary]);
 
   const { data: frequentStatuses = [] } = useQuery({
     queryKey: ['frequent-statuses', teamId],
@@ -349,12 +346,13 @@ export function ReportScreen({ session }: ReportScreenProps) {
   const updateGroupMutation = useMutation({
     mutationFn: (payload: EditingGroupState) =>
       reportsApi.updateGroup(teamId, activeDate, payload.groupId, {
-        categoryName: payload.categoryName,
-        titleName: payload.titleName,
+        categoryName: payload.categoryName.trim(),
+        titleName: payload.titleName.trim(),
       }),
     onSuccess: () => {
       setActionError(null);
       setEditingGroup(null);
+      void queryClient.invalidateQueries({ queryKey: ['dictionary', teamId] });
       syncReportCache();
     },
     onError: (err) => {
@@ -488,6 +486,8 @@ export function ReportScreen({ session }: ReportScreenProps) {
       groupId: group.id,
       categoryName: group.categoryName,
       titleName: group.titleName,
+      isCustomCategory: false,
+      isCustomTitle: false,
     });
   }
 
@@ -711,7 +711,8 @@ export function ReportScreen({ session }: ReportScreenProps) {
 
   function renderEditGroupBox(gIdx: number) {
     if (!editingGroup) return null;
-    const editCat = activeCategories.find((c) => c.name === editingGroup.categoryName);
+    const currentGroupState = editingGroup;
+    const editCat = activeCategories.find((c) => c.name === currentGroupState.categoryName);
     const editTitles = editCat?.titles ?? [];
     return (
       <div className="grid gap-3 rounded-md border border-primary-border border-l-4 border-l-primary bg-white p-3.5">
@@ -719,65 +720,86 @@ export function ReportScreen({ session }: ReportScreenProps) {
           Edit Category &amp; Title for Ser {gIdx + 1}
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="grid gap-1.5">
-            <Label>Report Category</Label>
-            <Select
-              value={editingGroup.categoryName}
-              onValueChange={(nextCatName) => {
-                const nextCat = activeCategories.find((c) => c.name === nextCatName);
+          <CategorySelectField
+            value={currentGroupState.categoryName}
+            categories={activeCategories}
+            isCustom={currentGroupState.isCustomCategory}
+            onSelectExisting={(nextCatName) => {
+              const nextCat = activeCategories.find((c) => c.name === nextCatName);
+              const nextTitles = nextCat?.titles ?? [];
+              setEditingGroup({
+                ...currentGroupState,
+                isCustomCategory: false,
+                categoryName: nextCatName,
+                isCustomTitle: nextTitles.length === 0,
+                titleName: nextTitles[0]?.name ?? '',
+              });
+            }}
+            onCustomChange={(nextVal) =>
+              setEditingGroup({
+                ...currentGroupState,
+                categoryName: nextVal,
+              })
+            }
+            onToggleCustom={(nextCustom) => {
+              if (nextCustom) {
                 setEditingGroup({
-                  ...editingGroup,
-                  categoryName: nextCatName,
-                  titleName: nextCat?.titles[0]?.name ?? editingGroup.titleName,
+                  ...currentGroupState,
+                  isCustomCategory: true,
+                  isCustomTitle: true,
+                  categoryName: '',
+                  titleName: '',
                 });
-              }}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {!activeCategories.some((c) => c.name === editingGroup.categoryName) && (
-                  <SelectItem value={editingGroup.categoryName}>
-                    {editingGroup.categoryName}
-                  </SelectItem>
-                )}
-                {activeCategories.map((c) => (
-                  <SelectItem key={c.id} value={c.name}>
-                    {c.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+                return;
+              }
+              const fallbackCat = activeCategories[0];
+              setEditingGroup({
+                ...currentGroupState,
+                isCustomCategory: false,
+                categoryName: fallbackCat?.name ?? '',
+                isCustomTitle: !fallbackCat || fallbackCat.titles.length === 0,
+                titleName: fallbackCat?.titles[0]?.name ?? '',
+              });
+            }}
+          />
 
-          <div className="grid gap-1.5">
-            <Label>Title</Label>
-            <Select
-              value={editingGroup.titleName}
-              onValueChange={(val) => setEditingGroup({ ...editingGroup, titleName: val })}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {!editTitles.some((t) => t.name === editingGroup.titleName) && (
-                  <SelectItem value={editingGroup.titleName}>{editingGroup.titleName}</SelectItem>
-                )}
-                {editTitles.map((t) => (
-                  <SelectItem key={t.id} value={t.name}>
-                    {t.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          <TitleSelectField
+            value={currentGroupState.titleName}
+            titles={editTitles}
+            isCustomCategory={currentGroupState.isCustomCategory}
+            isCustomTitle={currentGroupState.isCustomTitle}
+            onSelectExisting={(val) =>
+              setEditingGroup({
+                ...currentGroupState,
+                isCustomTitle: false,
+                titleName: val,
+              })
+            }
+            onCustomChange={(val) =>
+              setEditingGroup({
+                ...currentGroupState,
+                titleName: val,
+              })
+            }
+            onToggleCustom={(nextCustom) =>
+              setEditingGroup({
+                ...currentGroupState,
+                isCustomTitle: nextCustom,
+                titleName: nextCustom ? '' : (editTitles[0]?.name ?? ''),
+              })
+            }
+          />
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             size="sm"
-            disabled={updateGroupMutation.isPending}
-            onClick={() => updateGroupMutation.mutate(editingGroup)}
+            disabled={
+              updateGroupMutation.isPending ||
+              !currentGroupState.categoryName.trim() ||
+              !currentGroupState.titleName.trim()
+            }
+            onClick={() => updateGroupMutation.mutate(currentGroupState)}
           >
             {updateGroupMutation.isPending ? 'Saving…' : 'Save Changes'}
           </Button>

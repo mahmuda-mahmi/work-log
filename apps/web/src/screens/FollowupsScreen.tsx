@@ -3,6 +3,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ActiveAuthSession, FollowupItemDto, FollowupStatus } from '@cghq/contracts';
 import { ArrowDown, ArrowUp, ArrowUpRight, Pencil, Plus, Trash2 } from 'lucide-react';
 import { ApiError, dictionaryApi, followupsApi, teamsApi } from '../api/client.js';
+import {
+  buildCategoryOptions,
+  CategorySelectField,
+  TitleSelectField,
+} from '../components/CategoryTitleFields.js';
 import { Alert } from '../components/ui/alert.js';
 import { Badge } from '../components/ui/badge.js';
 import { Button } from '../components/ui/button.js';
@@ -29,6 +34,8 @@ interface EditRowState {
   id: string;
   categoryName: string;
   titleName: string;
+  isCustomCategory: boolean;
+  isCustomTitle: boolean;
   status: FollowupStatus;
   statusText: string;
   completedByMemberId: string;
@@ -46,6 +53,8 @@ export function FollowupsScreen({ session }: FollowupsScreenProps) {
   const [showAddForm, setShowAddForm] = useState(false);
   const [categoryName, setCategoryName] = useState('');
   const [titleName, setTitleName] = useState('');
+  const [isAddCustomCategory, setIsAddCustomCategory] = useState(false);
+  const [isAddCustomTitle, setIsAddCustomTitle] = useState(false);
   const [statusText, setStatusText] = useState('');
   const [completedByMemberId, setCompletedByMemberId] = useState<string>('');
   const [completedByLabel, setCompletedByLabel] = useState('As Previous');
@@ -82,25 +91,34 @@ export function FollowupsScreen({ session }: FollowupsScreenProps) {
   });
 
   const activeCategories = useMemo(
-    () =>
-      (dictionaryQuery.data ?? [])
-        .filter((c) => c.isActive)
-        .map((c) => ({
-          ...c,
-          titles: c.titles.filter((t) => t.isActive),
-        }))
-        .filter((c) => c.titles.length > 0),
+    () => buildCategoryOptions(dictionaryQuery.data ?? []),
     [dictionaryQuery.data],
   );
 
   useEffect(() => {
-    if (activeCategories.length === 0) return;
-    if (!categoryName || !activeCategories.some((c) => c.name === categoryName)) {
+    if (activeCategories.length === 0 || isAddCustomCategory) return;
+    const matchedCat = activeCategories.find((c) => c.name === categoryName);
+    if (!matchedCat) {
       const firstCat = activeCategories[0]!;
       setCategoryName(firstCat.name);
-      setTitleName(firstCat.titles[0]?.name ?? '');
+      if (!isAddCustomTitle) {
+        if (firstCat.titles.length === 0) {
+          setIsAddCustomTitle(true);
+          setTitleName('');
+        } else {
+          setTitleName(firstCat.titles[0]!.name);
+        }
+      }
+      return;
     }
-  }, [activeCategories, categoryName]);
+    if (
+      !isAddCustomTitle &&
+      matchedCat.titles.length > 0 &&
+      !matchedCat.titles.some((t) => t.name === titleName)
+    ) {
+      setTitleName(matchedCat.titles[0]!.name);
+    }
+  }, [activeCategories, categoryName, titleName, isAddCustomCategory, isAddCustomTitle]);
 
   const titleOptions = useMemo(() => {
     const cat = activeCategories.find((c) => c.name === categoryName);
@@ -119,9 +137,12 @@ export function FollowupsScreen({ session }: FollowupsScreenProps) {
     onSuccess: () => {
       setErrorMsg(null);
       setStatusText('');
+      setIsAddCustomCategory(false);
+      setIsAddCustomTitle(false);
       setShowAddForm(false);
       void queryClient.invalidateQueries({ queryKey: ['followups', teamId] });
       void queryClient.invalidateQueries({ queryKey: ['report', teamId] });
+      void queryClient.invalidateQueries({ queryKey: ['dictionary', teamId] });
     },
     onError: (err) => {
       setErrorMsg(err instanceof ApiError ? err.message : 'Failed to create follow-up');
@@ -146,6 +167,7 @@ export function FollowupsScreen({ session }: FollowupsScreenProps) {
       setEditing(null);
       void queryClient.invalidateQueries({ queryKey: ['followups', teamId] });
       void queryClient.invalidateQueries({ queryKey: ['report', teamId] });
+      void queryClient.invalidateQueries({ queryKey: ['dictionary', teamId] });
     },
     onError: (err) => {
       setErrorMsg(err instanceof ApiError ? err.message : 'Failed to update follow-up');
@@ -217,10 +239,13 @@ export function FollowupsScreen({ session }: FollowupsScreenProps) {
 
   function startEdit(item: FollowupItemDto) {
     setErrorMsg(null);
+    const hasCat = activeCategories.some((c) => c.name === item.categoryName);
     setEditing({
       id: item.id,
       categoryName: item.categoryName,
       titleName: item.titleName,
+      isCustomCategory: !hasCat && Boolean(item.categoryName),
+      isCustomTitle: false,
       status: item.status,
       statusText: item.statusText,
       completedByMemberId: item.completedByMemberId ?? '',
@@ -232,8 +257,8 @@ export function FollowupsScreen({ session }: FollowupsScreenProps) {
   function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg(null);
-    if (!titleName.trim() || !statusText.trim()) {
-      setErrorMsg('Title and Status are required.');
+    if (!categoryName.trim() || !titleName.trim() || !statusText.trim()) {
+      setErrorMsg('Report Category, Title, and Status are required.');
       return;
     }
     createMutation.mutate();
@@ -248,72 +273,97 @@ export function FollowupsScreen({ session }: FollowupsScreenProps) {
 
   function renderEditFollowupBox(idx: number) {
     if (!editing) return null;
-    const editCat = activeCategories.find((c) => c.name === editing.categoryName);
+    const currentEdit = editing;
+    const editCat = activeCategories.find((c) => c.name === currentEdit.categoryName);
     const editTitles = editCat?.titles ?? [];
+    const usesCustomLabel = !currentEdit.completedByMemberId;
     return (
       <div className="grid gap-3 rounded-md border border-primary-border border-l-4 border-l-primary bg-white p-3.5">
         <div className="border-b border-zinc-100 pb-2 text-xs font-bold text-zinc-950">
           Editing Follow-up #{idx + 1}
         </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="grid gap-1.5">
-            <Label>Report Category</Label>
-            <Select
-              value={editing.categoryName}
-              onValueChange={(nextCatName) => {
-                const nextCat = activeCategories.find((c) => c.name === nextCatName);
+        <div
+          className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${
+            usesCustomLabel ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
+          }`}
+        >
+          <CategorySelectField
+            value={currentEdit.categoryName}
+            categories={activeCategories}
+            isCustom={currentEdit.isCustomCategory}
+            onSelectExisting={(nextCatName) => {
+              const nextCat = activeCategories.find((c) => c.name === nextCatName);
+              const nextTitles = nextCat?.titles ?? [];
+              setEditing({
+                ...currentEdit,
+                isCustomCategory: false,
+                categoryName: nextCatName,
+                isCustomTitle: nextTitles.length === 0,
+                titleName: nextTitles[0]?.name ?? '',
+              });
+            }}
+            onCustomChange={(val) =>
+              setEditing({
+                ...currentEdit,
+                categoryName: val,
+              })
+            }
+            onToggleCustom={(nextCustom) => {
+              if (nextCustom) {
                 setEditing({
-                  ...editing,
-                  categoryName: nextCatName,
-                  titleName: nextCat?.titles[0]?.name ?? editing.titleName,
+                  ...currentEdit,
+                  isCustomCategory: true,
+                  isCustomTitle: true,
+                  categoryName: '',
+                  titleName: '',
                 });
-              }}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {!activeCategories.some((c) => c.name === editing.categoryName) && (
-                  <SelectItem value={editing.categoryName || 'General'}>
-                    {editing.categoryName || 'General'}
-                  </SelectItem>
-                )}
-                {activeCategories.map((c) => (
-                  <SelectItem key={c.id} value={c.name}>
-                    {c.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+                return;
+              }
+              const fallbackCat = activeCategories[0];
+              setEditing({
+                ...currentEdit,
+                isCustomCategory: false,
+                categoryName: fallbackCat?.name ?? '',
+                isCustomTitle: !fallbackCat || fallbackCat.titles.length === 0,
+                titleName: fallbackCat?.titles[0]?.name ?? '',
+              });
+            }}
+          />
 
-          <div className="grid gap-1.5">
-            <Label>Title</Label>
-            <Select
-              value={editing.titleName}
-              onValueChange={(val) => setEditing({ ...editing, titleName: val })}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {!editTitles.some((t) => t.name === editing.titleName) && (
-                  <SelectItem value={editing.titleName}>{editing.titleName}</SelectItem>
-                )}
-                {editTitles.map((t) => (
-                  <SelectItem key={t.id} value={t.name}>
-                    {t.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          <TitleSelectField
+            value={currentEdit.titleName}
+            titles={editTitles}
+            isCustomCategory={currentEdit.isCustomCategory}
+            isCustomTitle={currentEdit.isCustomTitle}
+            onSelectExisting={(val) =>
+              setEditing({
+                ...currentEdit,
+                isCustomTitle: false,
+                titleName: val,
+              })
+            }
+            onCustomChange={(val) =>
+              setEditing({
+                ...currentEdit,
+                titleName: val,
+              })
+            }
+            onToggleCustom={(nextCustom) =>
+              setEditing({
+                ...currentEdit,
+                isCustomTitle: nextCustom,
+                titleName: nextCustom ? '' : (editTitles[0]?.name ?? ''),
+              })
+            }
+          />
 
           <div className="grid gap-1.5">
             <Label>Follow-up State</Label>
             <Select
-              value={editing.status}
-              onValueChange={(val) => setEditing({ ...editing, status: val as FollowupStatus })}
+              value={currentEdit.status}
+              onValueChange={(val) =>
+                setEditing({ ...currentEdit, status: val as FollowupStatus })
+              }
             >
               <SelectTrigger>
                 <SelectValue />
@@ -329,10 +379,10 @@ export function FollowupsScreen({ session }: FollowupsScreenProps) {
           <div className="grid gap-1.5">
             <Label>Task Completed By</Label>
             <Select
-              value={editing.completedByMemberId || CUSTOM_LABEL_SENTINEL}
+              value={currentEdit.completedByMemberId || CUSTOM_LABEL_SENTINEL}
               onValueChange={(val) =>
                 setEditing({
-                  ...editing,
+                  ...currentEdit,
                   completedByMemberId: val === CUSTOM_LABEL_SENTINEL ? '' : val,
                 })
               }
@@ -342,7 +392,7 @@ export function FollowupsScreen({ session }: FollowupsScreenProps) {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={CUSTOM_LABEL_SENTINEL}>
-                  Label ({editing.completedByLabel})
+                  Custom label ({currentEdit.completedByLabel.trim() || 'As Previous'})
                 </SelectItem>
                 {activeMembers.map((m) => (
                   <SelectItem key={m.id} value={m.id}>
@@ -352,14 +402,32 @@ export function FollowupsScreen({ session }: FollowupsScreenProps) {
               </SelectContent>
             </Select>
           </div>
+
+          {usesCustomLabel && (
+            <div className="grid gap-1.5">
+              <Label htmlFor={`edit-followup-label-${currentEdit.id}`}>Custom Label</Label>
+              <Input
+                id={`edit-followup-label-${currentEdit.id}`}
+                value={currentEdit.completedByLabel}
+                onChange={(e) =>
+                  setEditing({
+                    ...currentEdit,
+                    completedByLabel: e.target.value,
+                  })
+                }
+                placeholder="As Previous"
+                maxLength={80}
+              />
+            </div>
+          )}
         </div>
 
         <div className="grid gap-1.5">
           <Label>Status</Label>
           <Textarea
             rows={3}
-            value={editing.statusText}
-            onChange={(e) => setEditing({ ...editing, statusText: e.target.value })}
+            value={currentEdit.statusText}
+            onChange={(e) => setEditing({ ...currentEdit, statusText: e.target.value })}
           />
         </div>
 
@@ -367,8 +435,13 @@ export function FollowupsScreen({ session }: FollowupsScreenProps) {
           <Button
             type="button"
             size="sm"
-            disabled={updateMutation.isPending}
-            onClick={() => updateMutation.mutate(editing)}
+            disabled={
+              updateMutation.isPending ||
+              !currentEdit.categoryName.trim() ||
+              !currentEdit.titleName.trim() ||
+              !currentEdit.statusText.trim()
+            }
+            onClick={() => updateMutation.mutate(currentEdit)}
           >
             {updateMutation.isPending ? 'Saving…' : 'Save Changes'}
           </Button>
@@ -450,44 +523,65 @@ export function FollowupsScreen({ session }: FollowupsScreenProps) {
             </CardHeader>
             <CardContent className="grid gap-3 pt-3">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="grid gap-1.5">
-                  <Label>Report Category</Label>
-                  <Select
-                    value={categoryName}
-                    onValueChange={(nextCatName) => {
-                      setCategoryName(nextCatName);
-                      const nextCat = activeCategories.find((c) => c.name === nextCatName);
-                      setTitleName(nextCat?.titles[0]?.name ?? '');
-                    }}
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select category" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {activeCategories.map((cat) => (
-                        <SelectItem key={cat.id} value={cat.name}>
-                          {cat.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                <CategorySelectField
+                  value={categoryName}
+                  categories={activeCategories}
+                  isCustom={isAddCustomCategory}
+                  onSelectExisting={(nextCatName) => {
+                    setIsAddCustomCategory(false);
+                    setCategoryName(nextCatName);
+                    const nextCat = activeCategories.find((c) => c.name === nextCatName);
+                    const nextTitles = nextCat?.titles ?? [];
+                    if (nextTitles.length === 0) {
+                      setIsAddCustomTitle(true);
+                      setTitleName('');
+                    } else {
+                      setIsAddCustomTitle(false);
+                      setTitleName(nextTitles[0]!.name);
+                    }
+                  }}
+                  onCustomChange={setCategoryName}
+                  onToggleCustom={(nextCustom) => {
+                    if (nextCustom) {
+                      setIsAddCustomCategory(true);
+                      setIsAddCustomTitle(true);
+                      setCategoryName('');
+                      setTitleName('');
+                      return;
+                    }
+                    const fallbackCat = activeCategories[0];
+                    setIsAddCustomCategory(false);
+                    setCategoryName(fallbackCat?.name ?? '');
+                    if (!fallbackCat || fallbackCat.titles.length === 0) {
+                      setIsAddCustomTitle(true);
+                      setTitleName('');
+                    } else {
+                      setIsAddCustomTitle(false);
+                      setTitleName(fallbackCat.titles[0]!.name);
+                    }
+                  }}
+                />
 
-                <div className="grid gap-1.5">
-                  <Label>Title</Label>
-                  <Select value={titleName} onValueChange={setTitleName}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select title" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {titleOptions.map((t) => (
-                        <SelectItem key={t.id} value={t.name}>
-                          {t.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                <TitleSelectField
+                  value={titleName}
+                  titles={titleOptions}
+                  isCustomCategory={isAddCustomCategory}
+                  isCustomTitle={isAddCustomTitle}
+                  onSelectExisting={(nextTitle) => {
+                    setIsAddCustomTitle(false);
+                    setTitleName(nextTitle);
+                  }}
+                  onCustomChange={setTitleName}
+                  onToggleCustom={(nextCustom) => {
+                    if (nextCustom) {
+                      setIsAddCustomTitle(true);
+                      setTitleName('');
+                    } else {
+                      setIsAddCustomTitle(false);
+                      setTitleName(titleOptions[0]?.name ?? '');
+                    }
+                  }}
+                />
 
                 <div className="grid gap-1.5">
                   <Label>Task Completed By</Label>
@@ -725,7 +819,7 @@ export function FollowupsScreen({ session }: FollowupsScreenProps) {
                 })}
               </div>
 
-              <div className="hidden w-full overflow-x-auto rounded-md border border-zinc-200 bg-white md:block">
+              <div className="hidden w-full overflow-visible rounded-md border border-zinc-200 bg-white md:block">
                 <table className="w-full table-fixed border-collapse text-sm">
                   <thead>
                     <tr className="bg-zinc-950 text-white border-b-2 border-b-primary">

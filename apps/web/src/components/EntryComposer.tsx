@@ -3,14 +3,19 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { DailyReportDto, DictionaryCategory, MemberSummary, WorkEntryDto } from '@cghq/contracts';
 import { isNilCommunicationStatus } from '@cghq/document/model';
 import { findUnsupportedLatinChars } from '@cghq/document/date';
-import { List, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { ApiError, frequentStatusesApi, reportsApi } from '../api/client.js';
+import {
+  buildCategoryOptions,
+  CategorySelectField,
+  TableSectionOption,
+  TitleSelectField,
+} from './CategoryTitleFields.js';
 import { appendStatusSuggestion, StatusSuggestionChips } from './StatusSuggestions.js';
 import { Alert } from './ui/alert.js';
 import { Badge } from './ui/badge.js';
 import { Button } from './ui/button.js';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card.js';
-import { Input } from './ui/input.js';
 import { Label } from './ui/label.js';
 import {
   Select,
@@ -20,11 +25,6 @@ import {
   SelectValue,
 } from './ui/select.js';
 import { Textarea } from './ui/textarea.js';
-
-interface TableSectionOption {
-  categoryName: string;
-  titleName: string;
-}
 
 interface EntryComposerProps {
   teamId: string;
@@ -80,59 +80,10 @@ export function EntryComposer({
 
   const activeMembers = useMemo(() => members.filter((m) => m.isActive), [members]);
 
-  const activeCategories = useMemo(() => {
-    const merged = dictionary
-      .filter((c) => c.isActive)
-      .map((c) => ({
-        ...c,
-        titles: c.titles.filter((t) => t.isActive && t.scope !== 'followup'),
-      }))
-      .filter((c) => c.titles.length > 0);
-
-    for (const sec of tableSections) {
-      const catName = sec.categoryName.trim();
-      const titleName = sec.titleName.trim();
-      if (!catName || !titleName) continue;
-
-      let existingCat = merged.find((c) => c.name === catName);
-      if (!existingCat) {
-        existingCat = {
-          id: `section:${catName}`,
-          name: catName,
-          position: 0,
-          isActive: true,
-          titles: [],
-        };
-        merged.push(existingCat);
-      }
-      if (!existingCat.titles.some((t) => t.name === titleName)) {
-        existingCat.titles.push({
-          id: `section-title:${catName}:${titleName}`,
-          categoryId: existingCat.id,
-          name: titleName,
-          position: 0,
-          isActive: true,
-          scope: 'daily',
-        });
-      }
-    }
-
-    const sectionOrder = new Map<string, number>();
-    tableSections.forEach((sec, idx) => {
-      if (!sectionOrder.has(sec.categoryName.trim())) {
-        sectionOrder.set(sec.categoryName.trim(), idx);
-      }
-    });
-
-    return merged.sort((a, b) => {
-      const aOrd = sectionOrder.get(a.name);
-      const bOrd = sectionOrder.get(b.name);
-      if (aOrd !== undefined && bOrd !== undefined) return aOrd - bOrd;
-      if (aOrd !== undefined) return -1;
-      if (bOrd !== undefined) return 1;
-      return 0;
-    });
-  }, [dictionary, tableSections]);
+  const activeCategories = useMemo(
+    () => buildCategoryOptions(dictionary, tableSections),
+    [dictionary, tableSections],
+  );
 
   const [categoryName, setCategoryName] = useState('');
   const [titleName, setTitleName] = useState('');
@@ -174,14 +125,19 @@ export function EntryComposer({
     if (!matchedCat) {
       setCategoryName(defaultCategory.name);
       if (!isCustomTitle) {
-        setTitleName(defaultCategory.titles[0]?.name ?? '');
+        if (defaultCategory.titles.length === 0) {
+          setIsCustomTitle(true);
+          setTitleName('');
+        } else {
+          setTitleName(defaultCategory.titles[0]!.name);
+        }
       }
       return;
     }
-    if (!isCustomTitle) {
+    if (!isCustomTitle && matchedCat.titles.length > 0) {
       const matchedTitle = matchedCat.titles.find((t) => t.name === titleName);
       if (!matchedTitle) {
-        setTitleName(matchedCat.titles[0]?.name ?? '');
+        setTitleName(matchedCat.titles[0]!.name);
       }
     }
   }, [activeCategories, categoryName, titleName, isCustomCategory, isCustomTitle]);
@@ -402,137 +358,76 @@ export function EntryComposer({
           )}
 
           <div className="grid grid-cols-1 items-end gap-3 md:grid-cols-2 lg:grid-cols-[1fr_1.3fr_2.2fr_auto]">
-            <div className="grid gap-1.5">
-              <Label>Report Category</Label>
-              {isCustomCategory ? (
-                <div className="flex items-center gap-1.5">
-                  <Input
-                    value={categoryName}
-                    onChange={(e) => {
-                      const nextVal = e.target.value;
-                      setCategoryName(nextVal);
-                      if (nextVal.trim().toLowerCase() !== 'communication') {
-                        setCommunicationType('');
-                      }
-                    }}
-                    placeholder="Type new category…"
-                    disabled={disabled || createMutation.isPending}
-                    maxLength={80}
-                    autoFocus
-                  />
-                  {activeCategories.length > 0 && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="icon"
-                      title="Choose from existing categories"
-                      aria-label="Choose from existing categories"
-                      disabled={disabled || createMutation.isPending}
-                      onClick={() => {
-                        const fallbackCat = activeCategories[0]!;
-                        setIsCustomCategory(false);
-                        setIsCustomTitle(false);
-                        setCategoryName(fallbackCat.name);
-                        setTitleName(fallbackCat.titles[0]?.name ?? '');
-                      }}
-                    >
-                      <List className="h-4 w-4" />
-                    </Button>
-                  )}
-                </div>
-              ) : (
-                <Select
-                  value={categoryName}
-                  onValueChange={(nextCatName) => {
-                    if (nextCatName === '__custom__') {
-                      setIsCustomCategory(true);
-                      setIsCustomTitle(true);
-                      setCategoryName('');
-                      setTitleName('');
-                      setCommunicationType('');
-                      return;
-                    }
-                    setCategoryName(nextCatName);
-                    if (nextCatName.trim().toLowerCase() !== 'communication') {
-                      setCommunicationType('');
-                    }
-                    const nextCat = activeCategories.find((c) => c.name === nextCatName);
-                    setIsCustomTitle(false);
-                    setTitleName(nextCat?.titles[0]?.name ?? '');
-                  }}
-                  disabled={disabled || createMutation.isPending}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select category" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {activeCategories.map((cat) => (
-                      <SelectItem key={cat.id} value={cat.name}>
-                        {cat.name}
-                      </SelectItem>
-                    ))}
-                    <SelectItem value="__custom__">+ Type new category…</SelectItem>
-                  </SelectContent>
-                </Select>
-              )}
-            </div>
+            <CategorySelectField
+              value={categoryName}
+              categories={activeCategories}
+              isCustom={isCustomCategory}
+              disabled={disabled || createMutation.isPending}
+              onSelectExisting={(nextCatName) => {
+                setIsCustomCategory(false);
+                setCategoryName(nextCatName);
+                if (nextCatName.trim().toLowerCase() !== 'communication') {
+                  setCommunicationType('');
+                }
+                const nextCat = activeCategories.find((c) => c.name === nextCatName);
+                const nextTitles = nextCat?.titles ?? [];
+                if (nextTitles.length === 0) {
+                  setIsCustomTitle(true);
+                  setTitleName('');
+                } else {
+                  setIsCustomTitle(false);
+                  setTitleName(nextTitles[0]!.name);
+                }
+              }}
+              onCustomChange={(nextVal) => {
+                setCategoryName(nextVal);
+                if (nextVal.trim().toLowerCase() !== 'communication') {
+                  setCommunicationType('');
+                }
+              }}
+              onToggleCustom={(nextCustom) => {
+                if (nextCustom) {
+                  setIsCustomCategory(true);
+                  setIsCustomTitle(true);
+                  setCategoryName('');
+                  setTitleName('');
+                  setCommunicationType('');
+                  return;
+                }
+                const fallbackCat = activeCategories[0];
+                setIsCustomCategory(false);
+                setCategoryName(fallbackCat?.name ?? '');
+                if (!fallbackCat || fallbackCat.titles.length === 0) {
+                  setIsCustomTitle(true);
+                  setTitleName('');
+                } else {
+                  setIsCustomTitle(false);
+                  setTitleName(fallbackCat.titles[0]!.name);
+                }
+              }}
+            />
 
-            <div className="grid gap-1.5">
-              <Label>Title</Label>
-              {isCustomCategory || isCustomTitle ? (
-                <div className="flex items-center gap-1.5">
-                  <Input
-                    value={titleName}
-                    onChange={(e) => setTitleName(e.target.value)}
-                    placeholder="Type new title…"
-                    disabled={disabled || createMutation.isPending}
-                    maxLength={120}
-                    autoFocus={!isCustomCategory}
-                  />
-                  {!isCustomCategory && titleOptions.length > 0 && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="icon"
-                      title="Choose from existing titles"
-                      aria-label="Choose from existing titles"
-                      disabled={disabled || createMutation.isPending}
-                      onClick={() => {
-                        setIsCustomTitle(false);
-                        setTitleName(titleOptions[0]?.name ?? '');
-                      }}
-                    >
-                      <List className="h-4 w-4" />
-                    </Button>
-                  )}
-                </div>
-              ) : (
-                <Select
-                  value={titleName}
-                  onValueChange={(nextTitle) => {
-                    if (nextTitle === '__custom__') {
-                      setIsCustomTitle(true);
-                      setTitleName('');
-                      return;
-                    }
-                    setTitleName(nextTitle);
-                  }}
-                  disabled={disabled || createMutation.isPending}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select title" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {titleOptions.map((t) => (
-                      <SelectItem key={t.id} value={t.name}>
-                        {t.name}
-                      </SelectItem>
-                    ))}
-                    <SelectItem value="__custom__">+ Type new title…</SelectItem>
-                  </SelectContent>
-                </Select>
-              )}
-            </div>
+            <TitleSelectField
+              value={titleName}
+              titles={titleOptions}
+              isCustomCategory={isCustomCategory}
+              isCustomTitle={isCustomTitle}
+              disabled={disabled || createMutation.isPending}
+              onSelectExisting={(nextTitle) => {
+                setIsCustomTitle(false);
+                setTitleName(nextTitle);
+              }}
+              onCustomChange={setTitleName}
+              onToggleCustom={(nextCustom) => {
+                if (nextCustom) {
+                  setIsCustomTitle(true);
+                  setTitleName('');
+                } else {
+                  setIsCustomTitle(false);
+                  setTitleName(titleOptions[0]?.name ?? '');
+                }
+              }}
+            />
 
             <div className="relative grid gap-1.5 md:col-span-2 lg:col-span-1">
               <Label htmlFor="composer-status">Status</Label>

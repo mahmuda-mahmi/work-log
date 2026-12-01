@@ -159,6 +159,7 @@ export class FollowupsController {
           teamId,
           nextCatName || 'General',
           nextTitleName,
+          'followup',
         );
         nextCategoryId = nextCatName ? resolved.categoryId : null;
         nextTitleId = resolved.titleId;
