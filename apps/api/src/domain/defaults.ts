@@ -3,7 +3,6 @@ import { uuidv7 } from '../common/uuid.js';
 import { withTransaction } from '../db/pool.js';
 import {
   findOrCreateCategoryAndTitle,
-  hasCategoryByLowerName,
   listDictionary,
 } from '../db/repositories/dictionary.repo.js';
 import {
@@ -81,54 +80,66 @@ const seededDictionaryTeams = new Set<string>();
 const seededFollowupsTeams = new Set<string>();
 const seededReportGroups = new Set<string>();
 
-async function isCghqTeam(conn: Pool, teamId: string): Promise<boolean> {
-  const res = await conn.query<{ name: string; slug: string }>(
-    `SELECT name, slug FROM teams WHERE id = $1 LIMIT 1`,
-    [teamId],
-  );
-  const row = res.rows[0];
-  if (!row) return false;
-  const nameLower = row.name.trim().toLowerCase();
-  const slugLower = row.slug.trim().toLowerCase();
+interface TeamSeedRow {
+  name: string;
+  slug: string;
+  dictionary_seeded: boolean;
+  followups_seeded: boolean;
+}
+
+function isCghqName(name: string, slug: string): boolean {
+  const nameLower = name.trim().toLowerCase();
+  const slugLower = slug.trim().toLowerCase();
   return nameLower === 'cghq' || slugLower.startsWith('cghq');
 }
 
 /**
- * Restores initial dictionary categories & titles for the CGHQ team (daily vs followup scopes);
- * leaves other teams untouched so they configure their own dictionary items.
+ * Seeds initial dictionary categories & titles once per CGHQ team (persisted on teams.dictionary_seeded)
+ * so deleted or renamed categories/titles are never re-created on future cold starts.
  */
 export async function ensureDefaultDictionary(pool: Pool, teamId: string): Promise<void> {
   if (seededDictionaryTeams.has(teamId)) return;
 
-  const cghq = await isCghqTeam(pool, teamId);
-  if (!cghq) {
-    seededDictionaryTeams.add(teamId);
-    return;
-  }
-
   await withTransaction(pool, async (conn) => {
+    const res = await conn.query<TeamSeedRow>(
+      `SELECT name, slug, dictionary_seeded, followups_seeded
+       FROM teams
+       WHERE id = $1
+       FOR UPDATE`,
+      [teamId],
+    );
+    const row = res.rows[0];
+    if (!row || row.dictionary_seeded) {
+      return;
+    }
+
+    await conn.query(`UPDATE teams SET dictionary_seeded = TRUE WHERE id = $1`, [teamId]);
+
+    if (!isCghqName(row.name, row.slug)) {
+      return;
+    }
+
+    const existingCat = await conn.query<{ id: string }>(
+      `SELECT id FROM categories WHERE team_id = $1 LIMIT 1`,
+      [teamId],
+    );
+    if (existingCat.rows[0]) {
+      return;
+    }
+
     for (const grp of DEFAULT_REPORT_GROUPS) {
       await findOrCreateCategoryAndTitle(conn, teamId, grp.categoryName, grp.titleName, 'daily');
     }
     for (const fu of DEFAULT_FOLLOWUPS) {
       await findOrCreateCategoryAndTitle(conn, teamId, fu.categoryName, fu.titleName, 'followup');
     }
-    await conn.query(
-      `UPDATE titles t
-       SET scope = 'followup'
-       FROM categories c
-       WHERE t.category_id = c.id
-         AND t.team_id = $1
-         AND LOWER(TRIM(c.name)) IN ('mobile apps', 'bill')`,
-      [teamId],
-    );
   });
   seededDictionaryTeams.add(teamId);
 }
 
 /**
- * Restores initial 5 follow-up items for the CGHQ team when it has 0 follow-ups;
- * other teams start with no default follow-up items.
+ * Seeds initial 5 follow-up items once per CGHQ team (persisted on teams.followups_seeded);
+ * deleted or cleared follow-ups are never re-inserted on future cold starts.
  */
 export async function ensureDefaultFollowups(
   pool: Pool,
@@ -138,19 +149,25 @@ export async function ensureDefaultFollowups(
   await deduplicateTeamFollowups(pool, teamId);
   if (seededFollowupsTeams.has(teamId)) return;
 
-  const cghq = await isCghqTeam(pool, teamId);
-  if (!cghq) {
-    seededFollowupsTeams.add(teamId);
-    return;
-  }
-
-  const count = await countTeamFollowups(pool, teamId);
-  if (count > 0) {
-    seededFollowupsTeams.add(teamId);
-    return;
-  }
-
   await withTransaction(pool, async (conn) => {
+    const res = await conn.query<TeamSeedRow>(
+      `SELECT name, slug, dictionary_seeded, followups_seeded
+       FROM teams
+       WHERE id = $1
+       FOR UPDATE`,
+      [teamId],
+    );
+    const row = res.rows[0];
+    if (!row || row.followups_seeded) {
+      return;
+    }
+
+    await conn.query(`UPDATE teams SET followups_seeded = TRUE WHERE id = $1`, [teamId]);
+
+    if (!isCghqName(row.name, row.slug)) {
+      return;
+    }
+
     const innerCount = await countTeamFollowups(conn, teamId);
     if (innerCount > 0) return;
 
@@ -189,10 +206,7 @@ export async function ensureDefaultReportGroups(
   reportId: string,
   actorUserId: string,
 ): Promise<void> {
-  const cghq = await isCghqTeam(pool, teamId);
-  if (cghq) {
-    await ensureDefaultDictionary(pool, teamId);
-  }
+  await ensureDefaultDictionary(pool, teamId);
 
   await pool.query(
     `DELETE FROM work_groups wg

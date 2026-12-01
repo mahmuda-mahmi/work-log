@@ -289,12 +289,30 @@ export function SettingsScreen({ session }: { session: ActiveAuthSession }) {
     onError: (err: Error) => setCodeError(err.message),
   });
 
+  async function invalidateDictionaryAndWorkspace() {
+    try {
+      const prefix = `cghq:workspace:${teamId}:`;
+      for (let i = window.localStorage.length - 1; i >= 0; i -= 1) {
+        const key = window.localStorage.key(i);
+        if (key && key.startsWith(prefix)) {
+          window.localStorage.removeItem(key);
+        }
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['dictionary', teamId] }),
+      queryClient.invalidateQueries({ queryKey: ['report', teamId] }),
+    ]);
+  }
+
   const renameCategoryMutation = useMutation({
     mutationFn: ({ id, name, isActive }: { id: string; name?: string; isActive?: boolean }) =>
       dictionaryApi.updateCategory(teamId, id, { name, isActive }),
     onSuccess: async () => {
       setRenamePrompt(null);
-      await queryClient.invalidateQueries({ queryKey: ['dictionary', teamId] });
+      await invalidateDictionaryAndWorkspace();
     },
     onError: (err: Error) => setStatusMsg(err.message),
   });
@@ -304,10 +322,7 @@ export function SettingsScreen({ session }: { session: ActiveAuthSession }) {
     onSuccess: async () => {
       setDeleteDictTarget(null);
       setStatusMsg('Category deleted.');
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['dictionary', teamId] }),
-        queryClient.invalidateQueries({ queryKey: ['report', teamId] }),
-      ]);
+      await invalidateDictionaryAndWorkspace();
     },
     onError: (err: Error) => {
       setDeleteDictTarget(null);
@@ -320,10 +335,7 @@ export function SettingsScreen({ session }: { session: ActiveAuthSession }) {
     onSuccess: async () => {
       setDeleteDictTarget(null);
       setStatusMsg('Title deleted.');
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['dictionary', teamId] }),
-        queryClient.invalidateQueries({ queryKey: ['report', teamId] }),
-      ]);
+      await invalidateDictionaryAndWorkspace();
     },
     onError: (err: Error) => {
       setDeleteDictTarget(null);
@@ -337,7 +349,7 @@ export function SettingsScreen({ session }: { session: ActiveAuthSession }) {
       setNewCategoryName('');
       setSelectedCategoryId(created.id);
       setStatusMsg(`Category "${created.name}" added to dropdown.`);
-      await queryClient.invalidateQueries({ queryKey: ['dictionary', teamId] });
+      await invalidateDictionaryAndWorkspace();
     },
     onError: (err: Error) => setStatusMsg(err.message),
   });
@@ -353,10 +365,7 @@ export function SettingsScreen({ session }: { session: ActiveAuthSession }) {
       setStatusMsg(
         `Title "${created.name}" added (${newTitleScope === 'daily' ? 'Daily Work Table' : 'Follow-up Table'}).`,
       );
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['dictionary', teamId] }),
-        queryClient.invalidateQueries({ queryKey: ['report', teamId] }),
-      ]);
+      await invalidateDictionaryAndWorkspace();
     },
     onError: (err: Error) => setStatusMsg(err.message),
   });
@@ -375,10 +384,7 @@ export function SettingsScreen({ session }: { session: ActiveAuthSession }) {
     }) => dictionaryApi.updateTitle(teamId, id, { name, isActive, scope }),
     onSuccess: async () => {
       setRenamePrompt(null);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['dictionary', teamId] }),
-        queryClient.invalidateQueries({ queryKey: ['report', teamId] }),
-      ]);
+      await invalidateDictionaryAndWorkspace();
     },
     onError: (err: Error) => setStatusMsg(err.message),
   });
