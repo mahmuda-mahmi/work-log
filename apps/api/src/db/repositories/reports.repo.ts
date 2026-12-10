@@ -77,6 +77,7 @@ type EntryForEditRow = EntryRow & {
   report_id: string;
   team_id: string;
   report_status: ReportStatus;
+  category_name: string;
 };
 
 type LiveFollowupRow = {
@@ -321,6 +322,7 @@ export async function findWorkEntryForEdit(
     reportId: r.report_id,
     teamId: r.team_id,
     reportStatus: r.report_status,
+    categoryName: r.category_name,
   };
 }
 

@@ -157,9 +157,11 @@ export const SELECT_WORK_ENTRY_FOR_EDIT = `
     we.updated_at,
     dr.id AS report_id,
     dr.team_id,
-    dr.status AS report_status
+    dr.status AS report_status,
+    c.name AS category_name
   FROM work_entries we
   INNER JOIN work_groups wg ON wg.id = we.group_id
+  INNER JOIN categories c ON c.id = wg.category_id
   INNER JOIN daily_reports dr ON dr.id = wg.report_id
   LEFT JOIN team_members tm ON tm.id = we.completed_by_member_id
   WHERE we.id = $1 AND dr.team_id = $2 AND we.deleted_at IS NULL

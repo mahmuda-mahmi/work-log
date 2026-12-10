@@ -69,6 +69,86 @@ function capitalizeFirst(value: string): string {
   return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
 }
 
+export const PHYSICALLY_VISIT_FIXED_LAST_LINE = 'Goodwill visit.';
+
+export function isPhysicallyVisitCategory(categoryName: string): boolean {
+  return categoryName.trim().toLowerCase() === 'physically visit';
+}
+
+/**
+ * Strips any standalone "Goodwill visit." line or segment so it never duplicates
+ * above the fixed last line.
+ */
+export function stripPhysicallyVisitFixedLine(statusText: string): string {
+  const normalizedLines = statusText.replace(/\r\n/g, '\n').split('\n');
+  const keptLines: string[] = [];
+
+  for (const rawLine of normalizedLines) {
+    let line = rawLine.trimEnd();
+    if (/^\s*goodwill\s+visit\.?\s*$/i.test(line)) {
+      continue;
+    }
+    line = line
+      .replace(/,\s*goodwill\s+visit\.?\s*(?=,|$)/gi, '')
+      .replace(/^\s*goodwill\s+visit\.?\s*,\s*/gi, '')
+      .trimEnd();
+    if (line.trim()) {
+      keptLines.push(line);
+    }
+  }
+
+  return keptLines.join('\n').trimEnd();
+}
+
+/**
+ * Ensures "Goodwill visit." is always fixed on the exact last line for Physically Visit entries.
+ */
+export function ensurePhysicallyVisitStatus(statusText: string): string {
+  const body = stripPhysicallyVisitFixedLine(statusText);
+  return body ? `${body}\n${PHYSICALLY_VISIT_FIXED_LAST_LINE}` : PHYSICALLY_VISIT_FIXED_LAST_LINE;
+}
+
+/**
+ * Formats an editor value for Physically Visit so there is always an editable body line
+ * above the fixed "\nGoodwill visit." last line.
+ */
+export function formatPhysicallyVisitEditorText(statusText: string): string {
+  const body = stripPhysicallyVisitFixedLine(statusText);
+  return `${body}\n${PHYSICALLY_VISIT_FIXED_LAST_LINE}`;
+}
+
+/**
+ * Protects the fixed "\nGoodwill visit." last line during textarea edits: edits above it
+ * stay untouched, while deletions or trailing edits redirect text cleanly into the body above.
+ */
+export function updateTextKeepingPhysicallyVisitLastLine(
+  prevValue: string,
+  nextValue: string,
+): { value: string; cursorPos?: number } {
+  const suffix = `\n${PHYSICALLY_VISIT_FIXED_LAST_LINE}`;
+  if (nextValue.endsWith(suffix)) {
+    return { value: nextValue };
+  }
+  if (!nextValue.trim()) {
+    return { value: suffix, cursorPos: 0 };
+  }
+  if (prevValue.endsWith(suffix) && nextValue.startsWith(prevValue)) {
+    const typedAfter = nextValue.slice(prevValue.length);
+    const prevBody = prevValue.slice(0, prevValue.length - suffix.length);
+    const needsComma =
+      Boolean(prevBody) &&
+      !prevBody.endsWith('\n') &&
+      !typedAfter.startsWith('\n') &&
+      !/^[.,;\s]/.test(typedAfter);
+    const nextBody = `${prevBody}${needsComma ? ', ' : ''}${typedAfter}`;
+    return { value: `${nextBody}${suffix}`, cursorPos: nextBody.length };
+  }
+
+  const withoutTrailingJoin = nextValue.replace(/\s*goodwill\s+visit\.?\s*$/i, '');
+  const cleanedBody = stripPhysicallyVisitFixedLine(withoutTrailingJoin);
+  return { value: `${cleanedBody}${suffix}`, cursorPos: cleanedBody.length };
+}
+
 /**
  * Returns true when a Communication status explicitly states there was no communication
  * (e.g., "Officer: Nil" or "Sailor: Nil"), in which case Task Completed By stays blank.
@@ -139,7 +219,9 @@ export function buildDocumentModel(input: ReportDocumentInput): DocumentModel {
     const isSingle = orderedItems.length === 1;
 
     orderedItems.forEach((item, idx) => {
-      const status = item.statusText.trim();
+      const status = isPhysicallyVisitCategory(group.category)
+        ? ensurePhysicallyVisitStatus(item.statusText)
+        : item.statusText.trim();
       mainRows.push({
         ser: idx === 0 ? serStr : '',
         category: idx === 0 ? group.category : '',

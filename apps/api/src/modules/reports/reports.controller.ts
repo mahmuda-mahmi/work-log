@@ -34,7 +34,11 @@ import {
   type UpdateGroupInput,
   type UpdateGroupNumberingInput,
 } from '@cghq/contracts';
-import type { ReportEntryInput } from '@cghq/document';
+import {
+  ensurePhysicallyVisitStatus,
+  isPhysicallyVisitCategory,
+  type ReportEntryInput,
+} from '@cghq/document';
 import { get as blobGet, put as blobPut } from '@vercel/blob';
 import type { Response } from 'express';
 import {
@@ -303,7 +307,9 @@ export class ReportsController {
           ? body.completedByMemberIds.map((mId) => ({ memberId: mId, label: null }))
           : [{ memberId: null, label: body.completedByLabel ?? null }];
 
-      for (const line of body.statusLines) {
+      const isPhysicallyVisit = isPhysicallyVisitCategory(body.categoryName);
+      for (const rawLine of body.statusLines) {
+        const line = isPhysicallyVisit ? ensurePhysicallyVisitStatus(rawLine) : rawLine;
         for (const assignee of assignees) {
           const entryId = uuidv7();
           await insertWorkEntry(conn, {
@@ -375,9 +381,13 @@ export class ReportsController {
         });
       }
 
+      const nextStatusText = isPhysicallyVisitCategory(found.categoryName)
+        ? ensurePhysicallyVisitStatus(body.statusText)
+        : body.statusText;
+
       const updated = await updateWorkEntryOptimistic(conn, {
         entryId,
-        statusText: body.statusText,
+        statusText: nextStatusText,
         completedByMemberId: body.completedByMemberId,
         completedByLabel: body.completedByLabel,
         expectedVersion: body.version,

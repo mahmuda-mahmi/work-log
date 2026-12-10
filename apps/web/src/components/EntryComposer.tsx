@@ -1,7 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { DailyReportDto, DictionaryCategory, MemberSummary, WorkEntryDto } from '@cghq/contracts';
-import { isNilCommunicationStatus } from '@cghq/document/model';
+import {
+  ensurePhysicallyVisitStatus,
+  formatPhysicallyVisitEditorText,
+  isNilCommunicationStatus,
+  isPhysicallyVisitCategory,
+  PHYSICALLY_VISIT_FIXED_LAST_LINE,
+  stripPhysicallyVisitFixedLine,
+  updateTextKeepingPhysicallyVisitLastLine,
+} from '@cghq/document/model';
 import { findUnsupportedLatinChars } from '@cghq/document/date';
 import { Plus } from 'lucide-react';
 import { ApiError, frequentStatusesApi, reportsApi } from '../api/client.js';
@@ -97,21 +105,38 @@ export function EntryComposer({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const isCommunication = categoryName.trim().toLowerCase() === 'communication';
+  const isPhysicallyVisit = isPhysicallyVisitCategory(categoryName);
+
+  function transitionStatusForCategory(nextCatName: string, currentText: string): string {
+    if (isPhysicallyVisitCategory(nextCatName)) {
+      return formatPhysicallyVisitEditorText(currentText);
+    }
+    if (isPhysicallyVisit && !stripPhysicallyVisitFixedLine(currentText).trim()) {
+      return '';
+    }
+    return currentText;
+  }
 
   useEffect(() => {
     const savedDraft = readJsonStorage<StoredDraft>(draftKey);
     if (savedDraft && savedDraft.statusText?.trim()) {
-      setCategoryName(savedDraft.categoryName ?? '');
+      const nextCat = savedDraft.categoryName ?? '';
+      setCategoryName(nextCat);
       setTitleName(savedDraft.titleName ?? '');
-      setStatusText(savedDraft.statusText ?? '');
+      setStatusText(
+        isPhysicallyVisitCategory(nextCat)
+          ? formatPhysicallyVisitEditorText(savedDraft.statusText ?? '')
+          : (savedDraft.statusText ?? ''),
+      );
       setCompletedByMemberIds(savedDraft.completedByMemberIds ?? []);
       return;
     }
 
     const lastPair = readJsonStorage<{ categoryName: string; titleName: string }>(lastPairKey);
-    setCategoryName(lastPair?.categoryName ?? '');
+    const nextCat = lastPair?.categoryName ?? '';
+    setCategoryName(nextCat);
     setTitleName(lastPair?.titleName ?? '');
-    setStatusText('');
+    setStatusText(isPhysicallyVisitCategory(nextCat) ? formatPhysicallyVisitEditorText('') : '');
     setCompletedByMemberIds(currentMemberId ? [currentMemberId] : []);
   }, [draftKey, lastPairKey, currentMemberId]);
 
@@ -124,6 +149,13 @@ export function EntryComposer({
     const matchedCat = activeCategories.find((c) => c.name === categoryName);
     if (!matchedCat) {
       setCategoryName(defaultCategory.name);
+      setStatusText((prev) =>
+        isPhysicallyVisitCategory(defaultCategory.name)
+          ? formatPhysicallyVisitEditorText(prev)
+          : !stripPhysicallyVisitFixedLine(prev).trim()
+            ? ''
+            : prev,
+      );
       if (!isCustomTitle) {
         if (defaultCategory.titles.length === 0) {
           setIsCustomTitle(true);
@@ -143,7 +175,10 @@ export function EntryComposer({
   }, [activeCategories, categoryName, titleName, isCustomCategory, isCustomTitle]);
 
   useEffect(() => {
-    if (!statusText) {
+    const hasDraftBody = isPhysicallyVisit
+      ? Boolean(stripPhysicallyVisitFixedLine(statusText).trim())
+      : Boolean(statusText.trim());
+    if (!hasDraftBody) {
       try {
         window.localStorage.removeItem(draftKey);
       } catch {
@@ -157,7 +192,7 @@ export function EntryComposer({
       statusText,
       completedByMemberIds,
     } satisfies StoredDraft);
-  }, [draftKey, categoryName, titleName, statusText, completedByMemberIds]);
+  }, [draftKey, categoryName, titleName, statusText, completedByMemberIds, isPhysicallyVisit]);
 
   const selectedCategory = useMemo(
     () => activeCategories.find((c) => c.name === categoryName) ?? activeCategories[0] ?? null,
@@ -253,7 +288,7 @@ export function EntryComposer({
       setIsCustomCategory(false);
       setIsCustomTitle(false);
       setCommunicationType('');
-      setStatusText('');
+      setStatusText(isPhysicallyVisitCategory(vars.cat) ? formatPhysicallyVisitEditorText('') : '');
       setStatusFocused(false);
       setCompletedByMemberIds(currentMemberId ? [currentMemberId] : []);
       try {
@@ -299,10 +334,13 @@ export function EntryComposer({
       return;
     }
     const hasCommPrefix = /^(officer|sailor)\s*:/i.test(trimmedStatus);
-    const formattedStatus =
+    let formattedStatus =
       isCommunication && communicationType && !hasCommPrefix
         ? `${communicationType}: ${trimmedStatus}`
         : trimmedStatus;
+    if (isPhysicallyVisit) {
+      formattedStatus = ensurePhysicallyVisitStatus(formattedStatus);
+    }
     const effectiveMemberIds = isNilCommunicationStatus(formattedStatus)
       ? []
       : completedByMemberIds;
@@ -366,6 +404,7 @@ export function EntryComposer({
               onSelectExisting={(nextCatName) => {
                 setIsCustomCategory(false);
                 setCategoryName(nextCatName);
+                setStatusText((prev) => transitionStatusForCategory(nextCatName, prev));
                 if (nextCatName.trim().toLowerCase() !== 'communication') {
                   setCommunicationType('');
                 }
@@ -381,6 +420,7 @@ export function EntryComposer({
               }}
               onCustomChange={(nextVal) => {
                 setCategoryName(nextVal);
+                setStatusText((prev) => transitionStatusForCategory(nextVal, prev));
                 if (nextVal.trim().toLowerCase() !== 'communication') {
                   setCommunicationType('');
                 }
@@ -392,11 +432,14 @@ export function EntryComposer({
                   setCategoryName('');
                   setTitleName('');
                   setCommunicationType('');
+                  setStatusText((prev) => transitionStatusForCategory('', prev));
                   return;
                 }
                 const fallbackCat = activeCategories[0];
+                const nextName = fallbackCat?.name ?? '';
                 setIsCustomCategory(false);
-                setCategoryName(fallbackCat?.name ?? '');
+                setCategoryName(nextName);
+                setStatusText((prev) => transitionStatusForCategory(nextName, prev));
                 if (!fallbackCat || fallbackCat.titles.length === 0) {
                   setIsCustomTitle(true);
                   setTitleName('');
@@ -458,7 +501,19 @@ export function EntryComposer({
                   onKeyDown={(e) => {
                     if (e.key === 'Escape') setStatusFocused(false);
                   }}
-                  onChange={(e) => setStatusText(e.target.value)}
+                  onChange={(e) => {
+                    const el = e.currentTarget;
+                    if (!isPhysicallyVisit) {
+                      setStatusText(el.value);
+                      return;
+                    }
+                    const res = updateTextKeepingPhysicallyVisitLastLine(statusText, el.value);
+                    setStatusText(res.value);
+                    if (res.cursorPos !== undefined) {
+                      const pos = res.cursorPos;
+                      requestAnimationFrame(() => el.setSelectionRange(pos, pos));
+                    }
+                  }}
                   placeholder={
                     isCommunication
                       ? 'Write details beside Sailor / Officer...'
@@ -480,7 +535,15 @@ export function EntryComposer({
                     ?.titles.find((t) => t.name === titleName)?.id
                 }
                 showAllWhenNoTitle
-                onPick={(picked) => setStatusText((prev) => appendStatusSuggestion(prev, picked))}
+                onPick={(picked) =>
+                  setStatusText((prev) =>
+                    appendStatusSuggestion(
+                      prev,
+                      picked,
+                      isPhysicallyVisit ? PHYSICALLY_VISIT_FIXED_LAST_LINE : undefined,
+                    ),
+                  )
+                }
                 onClose={() => setStatusFocused(false)}
               />
             </div>

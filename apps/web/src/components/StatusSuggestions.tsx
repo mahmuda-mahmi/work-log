@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { FrequentStatusDto } from '@cghq/contracts';
+import { stripPhysicallyVisitFixedLine } from '@cghq/document/model';
 import { Check } from 'lucide-react';
 import { cn } from '../lib/utils';
 
@@ -27,13 +28,7 @@ export function isSuggestionPresentInText(current: string, suggestion: string): 
   return pattern.test(normCurrent);
 }
 
-/**
- * Appends a selected status suggestion to the current text with ", " between items,
- * avoiding a leading comma when empty/on a fresh line or double commas.
- */
-export function appendStatusSuggestion(current: string, suggestion: string): string {
-  const next = suggestion.trim();
-  if (!next) return current;
+function appendRawSuggestion(current: string, next: string): string {
   if (!current.trim()) return next;
   if (/\n[ \t]*$/.test(current)) {
     return `${current}${next}`;
@@ -42,6 +37,27 @@ export function appendStatusSuggestion(current: string, suggestion: string): str
     return `${current.replace(/,[ \t]*$/, '')}, ${next}`;
   }
   return `${current.trimEnd()}, ${next}`;
+}
+
+/**
+ * Appends a selected status suggestion to the current text with ", " between items,
+ * keeping `fixedLastLine` (e.g. "Goodwill visit.") pinned on the final line when set.
+ */
+export function appendStatusSuggestion(
+  current: string,
+  suggestion: string,
+  fixedLastLine?: string,
+): string {
+  const next = suggestion.trim();
+  if (!next) return current;
+  if (fixedLastLine) {
+    const body = stripPhysicallyVisitFixedLine(current);
+    if (normalizeSuggestionText(next) === normalizeSuggestionText(fixedLastLine)) {
+      return body ? `${body}\n${fixedLastLine}` : `\n${fixedLastLine}`;
+    }
+    return `${appendRawSuggestion(body, next)}\n${fixedLastLine}`;
+  }
+  return appendRawSuggestion(current, next);
 }
 
 export function filterSuggestionsForTitle(

@@ -1,7 +1,15 @@
 import { Fragment, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { isNilCommunicationStatus, sortCommunicationItems } from '@cghq/document/model';
+import {
+  ensurePhysicallyVisitStatus,
+  formatPhysicallyVisitEditorText,
+  isNilCommunicationStatus,
+  isPhysicallyVisitCategory,
+  PHYSICALLY_VISIT_FIXED_LAST_LINE,
+  sortCommunicationItems,
+  updateTextKeepingPhysicallyVisitLastLine,
+} from '@cghq/document/model';
 import type {
   ActiveAuthSession,
   DailyReportDto,
@@ -65,6 +73,7 @@ interface ReportScreenProps {
 
 interface EditingEntryState {
   entryId: string;
+  categoryName: string;
   statusText: string;
   completedByMemberId: string | null;
   completedByLabel: string | null;
@@ -319,10 +328,13 @@ export function ReportScreen({ session }: ReportScreenProps) {
       const trimmedStatus = payload.statusText.trim();
       const isComm = payload.categoryName.trim().toLowerCase() === 'communication';
       const hasCommPrefix = /^(officer|sailor)\s*:/i.test(trimmedStatus);
-      const formattedStatus =
+      let formattedStatus =
         isComm && payload.communicationType && trimmedStatus && !hasCommPrefix
           ? `${payload.communicationType}: ${trimmedStatus}`
           : trimmedStatus;
+      if (isPhysicallyVisitCategory(payload.categoryName)) {
+        formattedStatus = ensurePhysicallyVisitStatus(formattedStatus);
+      }
       const effectiveMemberIds = isNilCommunicationStatus(formattedStatus)
         ? []
         : payload.completedByMemberIds;
@@ -363,13 +375,16 @@ export function ReportScreen({ session }: ReportScreenProps) {
   const updateEntryMutation = useMutation({
     mutationFn: (payload: {
       entryId: string;
+      categoryName: string;
       statusText: string;
       completedByMemberId: string | null;
       completedByLabel: string | null;
       version: number;
     }) =>
       reportsApi.updateEntry(teamId, activeDate, payload.entryId, {
-        statusText: payload.statusText.trim(),
+        statusText: isPhysicallyVisitCategory(payload.categoryName)
+          ? ensurePhysicallyVisitStatus(payload.statusText)
+          : payload.statusText.trim(),
         completedByMemberId: payload.completedByMemberId,
         completedByLabel: payload.completedByLabel,
         version: payload.version,
@@ -468,11 +483,14 @@ export function ReportScreen({ session }: ReportScreenProps) {
     },
   });
 
-  function startEditEntry(entry: WorkEntryDto) {
+  function startEditEntry(entry: WorkEntryDto, categoryName: string) {
     setActionError(null);
     setEditingEntry({
       entryId: entry.id,
-      statusText: entry.statusText,
+      categoryName,
+      statusText: isPhysicallyVisitCategory(categoryName)
+        ? formatPhysicallyVisitEditorText(entry.statusText)
+        : entry.statusText,
       completedByMemberId: entry.completedByMemberId,
       completedByLabel: entry.completedByLabel,
       version: entry.version,
@@ -571,13 +589,34 @@ export function ReportScreen({ session }: ReportScreenProps) {
       categoryName: group.categoryName,
       titleName: group.titleName,
       communicationType: '',
-      statusText: '',
+      statusText: isPhysicallyVisitCategory(group.categoryName)
+        ? formatPhysicallyVisitEditorText('')
+        : '',
       completedByMemberIds: session.member.id ? [session.member.id] : [],
     });
   }
 
+  function applyProtectedStatusEdit(
+    el: HTMLTextAreaElement,
+    isPhysicallyVisit: boolean,
+    prevValue: string,
+    setText: (nextVal: string) => void,
+  ) {
+    if (!isPhysicallyVisit) {
+      setText(el.value);
+      return;
+    }
+    const res = updateTextKeepingPhysicallyVisitLastLine(prevValue, el.value);
+    setText(res.value);
+    if (res.cursorPos !== undefined) {
+      const pos = res.cursorPos;
+      requestAnimationFrame(() => el.setSelectionRange(pos, pos));
+    }
+  }
+
   function renderEditEntryBox(group: WorkGroupDto) {
     if (!editingEntry) return null;
+    const isPhysicallyVisit = isPhysicallyVisitCategory(group.categoryName);
     return (
       <div className="grid gap-3 rounded-md border border-primary-border border-l-4 border-l-primary bg-white p-3">
         {editingEntry.conflictCurrent && (
@@ -597,6 +636,7 @@ export function ReportScreen({ session }: ReportScreenProps) {
                 onClick={() =>
                   updateEntryMutation.mutate({
                     entryId: editingEntry.entryId,
+                    categoryName: group.categoryName,
                     statusText: editingEntry.statusText,
                     completedByMemberId: editingEntry.completedByMemberId,
                     completedByLabel: editingEntry.completedByLabel,
@@ -629,10 +669,13 @@ export function ReportScreen({ session }: ReportScreenProps) {
             rows={3}
             value={editingEntry.statusText}
             onChange={(e) =>
-              setEditingEntry({
-                ...editingEntry,
-                statusText: e.target.value,
-              })
+              applyProtectedStatusEdit(
+                e.currentTarget,
+                isPhysicallyVisit,
+                editingEntry.statusText,
+                (nextVal) =>
+                  setEditingEntry((prev) => (prev ? { ...prev, statusText: nextVal } : prev)),
+              )
             }
           />
           <StatusSuggestionChips
@@ -645,7 +688,11 @@ export function ReportScreen({ session }: ReportScreenProps) {
                 prev
                   ? {
                       ...prev,
-                      statusText: appendStatusSuggestion(prev.statusText, picked),
+                      statusText: appendStatusSuggestion(
+                        prev.statusText,
+                        picked,
+                        isPhysicallyVisit ? PHYSICALLY_VISIT_FIXED_LAST_LINE : undefined,
+                      ),
                     }
                   : prev,
               )
@@ -687,6 +734,7 @@ export function ReportScreen({ session }: ReportScreenProps) {
             onClick={() =>
               updateEntryMutation.mutate({
                 entryId: editingEntry.entryId,
+                categoryName: group.categoryName,
                 statusText: editingEntry.statusText,
                 completedByMemberId: editingEntry.completedByMemberId,
                 completedByLabel: editingEntry.completedByLabel,
@@ -819,6 +867,7 @@ export function ReportScreen({ session }: ReportScreenProps) {
   function renderQuickAddBox(group: WorkGroupDto, gIdx: number) {
     if (!quickAdd) return null;
     const isComm = quickAdd.categoryName.trim().toLowerCase() === 'communication';
+    const isPhysicallyVisit = isPhysicallyVisitCategory(group.categoryName);
     return (
       <div className="grid gap-3 rounded-md border border-primary-border border-l-4 border-l-primary bg-white p-3.5">
         <div className="border-b border-zinc-100 pb-2 text-xs font-bold text-zinc-950">
@@ -843,10 +892,18 @@ export function ReportScreen({ session }: ReportScreenProps) {
               </Select>
             )}
             <Textarea
-              rows={2}
+              rows={isPhysicallyVisit ? 3 : 2}
               className="min-w-0 flex-1"
               value={quickAdd.statusText}
-              onChange={(e) => setQuickAdd({ ...quickAdd, statusText: e.target.value })}
+              onChange={(e) =>
+                applyProtectedStatusEdit(
+                  e.currentTarget,
+                  isPhysicallyVisit,
+                  quickAdd.statusText,
+                  (nextVal) =>
+                    setQuickAdd((prev) => (prev ? { ...prev, statusText: nextVal } : prev)),
+                )
+              }
               placeholder={
                 isComm ? 'Write details beside Sailor / Officer...' : 'Enter status...'
               }
@@ -862,7 +919,11 @@ export function ReportScreen({ session }: ReportScreenProps) {
                 prev
                   ? {
                       ...prev,
-                      statusText: appendStatusSuggestion(prev.statusText, picked),
+                      statusText: appendStatusSuggestion(
+                        prev.statusText,
+                        picked,
+                        isPhysicallyVisit ? PHYSICALLY_VISIT_FIXED_LAST_LINE : undefined,
+                      ),
                     }
                   : prev,
               )
@@ -1349,7 +1410,9 @@ export function ReportScreen({ session }: ReportScreenProps) {
                                   {eIdx + 1}.
                                 </span>
                               ) : null}
-                              {entry.statusText}
+                              {isPhysicallyVisitCategory(group.categoryName)
+                                ? ensurePhysicallyVisitStatus(entry.statusText)
+                                : entry.statusText}
                             </div>
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div>
@@ -1402,7 +1465,7 @@ export function ReportScreen({ session }: ReportScreenProps) {
                                         variant="outline"
                                         size="icon-xs"
                                         title="Edit status"
-                                        onClick={() => startEditEntry(entry)}
+                                        onClick={() => startEditEntry(entry, group.categoryName)}
                                       >
                                         <Pencil className="h-3 w-3" />
                                       </Button>
@@ -1661,7 +1724,9 @@ export function ReportScreen({ session }: ReportScreenProps) {
                                               {eIdx + 1}.
                                             </span>
                                           ) : null}
-                                          {entry.statusText}
+                                          {isPhysicallyVisitCategory(group.categoryName)
+                                            ? ensurePhysicallyVisitStatus(entry.statusText)
+                                            : entry.statusText}
                                         </div>
                                         {!isFinalized && (
                                           <div className="mt-2 flex flex-wrap items-center gap-1">
@@ -1711,7 +1776,7 @@ export function ReportScreen({ session }: ReportScreenProps) {
                                                   variant="outline"
                                                   size="icon-xs"
                                                   title="Edit status"
-                                                  onClick={() => startEditEntry(entry)}
+                                                  onClick={() => startEditEntry(entry, group.categoryName)}
                                                 >
                                                   <Pencil className="h-3 w-3" />
                                                 </Button>

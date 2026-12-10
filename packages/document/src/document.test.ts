@@ -13,6 +13,10 @@ import {
   renderDocx,
   renderPdf,
 } from './index.ts';
+import {
+  ensurePhysicallyVisitStatus,
+  updateTextKeepingPhysicallyVisitLastLine,
+} from './model.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LOGO_PATH = path.resolve(__dirname, '../assets/default-logo.png');
@@ -130,5 +134,38 @@ describe('@cghq/document Phase 1 Format Proof', () => {
 
     const pdf = await PDFDocument.load(pdfBuf);
     assert.ok(pdf.getPageCount() >= 2, `Expected >= 2 pages, got ${pdf.getPageCount()}`);
+  });
+
+  it('keeps Goodwill visit. fixed on the last line for Physically Visit entries', () => {
+    assert.equal(
+      ensurePhysicallyVisitStatus('Personnel, Project Office.'),
+      'Personnel, Project Office.\nGoodwill visit.',
+    );
+    assert.equal(
+      ensurePhysicallyVisitStatus('Goodwill visit., Personnel, Project Office.'),
+      'Personnel, Project Office.\nGoodwill visit.',
+    );
+    assert.equal(
+      updateTextKeepingPhysicallyVisitLastLine(
+        'Personnel\nGoodwill visit.',
+        'Personnel\nGoodwill visit.Extra',
+      ).value,
+      'Personnel, Extra\nGoodwill visit.',
+    );
+    const model = buildDocumentModel({
+      reportDate: '2026-12-10',
+      preparedBy: 'Alice',
+      entries: [
+        {
+          categoryName: 'Physically Visit',
+          titleName: 'Department Visit for Use of CGRPMS and Any Other Reason',
+          statusText: 'Engineering, Law office.',
+          completedBy: 'Alice',
+          numberingMode: 'plain',
+        },
+      ],
+      followups: [],
+    });
+    assert.equal(model.mainRows[0]!.status, 'Engineering, Law office.\nGoodwill visit.');
   });
 });
