@@ -171,6 +171,139 @@ export function sortCommunicationItems<T extends { statusText: string }>(items: 
   return [...items].sort((a, b) => rank(a.statusText) - rank(b.statusText));
 }
 
+export interface EntryPersonIdentity {
+  id: string;
+  completedByMemberId: string | null;
+  completedByLabel: string | null;
+  createdByUserId: string | null;
+  createdAt: string | Date;
+  position?: number;
+}
+
+export interface EntryFirstSeen {
+  timeMs: number;
+  position: number;
+  id: string;
+}
+
+/**
+ * Returns a stable person key for grouping entries by contributor ("Task Completed By" member,
+ * fallback custom label, or creator user ID). System-seeded rows without an author return null.
+ */
+export function getEntryPersonKey(
+  entry: Pick<EntryPersonIdentity, 'completedByMemberId' | 'completedByLabel' | 'createdByUserId'>,
+): string | null {
+  if (entry.completedByMemberId) {
+    return `member:${entry.completedByMemberId}`;
+  }
+  const label = entry.completedByLabel?.trim();
+  if (label) {
+    return `label:${label.toLowerCase()}`;
+  }
+  if (entry.createdByUserId) {
+    return `user:${entry.createdByUserId}`;
+  }
+  return null;
+}
+
+function toEntryTimeMs(createdAt: string | Date): number {
+  const ms = createdAt instanceof Date ? createdAt.getTime() : new Date(createdAt).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function toEntryFirstSeen(entry: EntryPersonIdentity): EntryFirstSeen {
+  return {
+    timeMs: toEntryTimeMs(entry.createdAt),
+    position: entry.position ?? Number.MAX_SAFE_INTEGER,
+    id: entry.id,
+  };
+}
+
+function compareEntryFirstSeen(a: EntryFirstSeen, b: EntryFirstSeen): number {
+  if (a.timeMs !== b.timeMs) return a.timeMs - b.timeMs;
+  if (a.position !== b.position) return a.position - b.position;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/**
+ * Builds each person's earliest entry timestamp of the day across all active report entries.
+ */
+export function buildPersonFirstEntryMap(
+  reportEntries: readonly EntryPersonIdentity[],
+): Map<string, EntryFirstSeen> {
+  const map = new Map<string, EntryFirstSeen>();
+  for (const entry of reportEntries) {
+    const key = getEntryPersonKey(entry);
+    if (!key) continue;
+    const candidate = toEntryFirstSeen(entry);
+    const existing = map.get(key);
+    if (!existing || compareEntryFirstSeen(candidate, existing) < 0) {
+      map.set(key, candidate);
+    }
+  }
+  return map;
+}
+
+/**
+ * Computes where a new (or reassigned) entry should be placed inside a group so each person's
+ * entries remain contiguous and ordered chronologically by their first entry time of the day.
+ */
+export function computeGroupedInsertIndex<T extends EntryPersonIdentity>(
+  existingEntries: readonly T[],
+  newEntry: EntryPersonIdentity,
+  firstEntryByPerson: ReadonlyMap<string, EntryFirstSeen>,
+): number {
+  const newKey = getEntryPersonKey(newEntry);
+  if (!newKey) {
+    return existingEntries.length;
+  }
+
+  // Keep a person's entries contiguous by appending right after their existing block in this group.
+  const firstIdx = existingEntries.findIndex((entry) => getEntryPersonKey(entry) === newKey);
+  if (firstIdx !== -1) {
+    let insertAt = firstIdx + 1;
+    while (
+      insertAt < existingEntries.length &&
+      getEntryPersonKey(existingEntries[insertAt]!) === newKey
+    ) {
+      insertAt += 1;
+    }
+    return insertAt;
+  }
+
+  // Otherwise place before the first person in this group whose first entry of the day came later.
+  const newFirstSeen = firstEntryByPerson.get(newKey) ?? toEntryFirstSeen(newEntry);
+  for (let i = 0; i < existingEntries.length; i += 1) {
+    const other = existingEntries[i]!;
+    const otherKey = getEntryPersonKey(other);
+    if (!otherKey) {
+      return i;
+    }
+    const otherFirstSeen = firstEntryByPerson.get(otherKey) ?? toEntryFirstSeen(other);
+    if (compareEntryFirstSeen(otherFirstSeen, newFirstSeen) > 0) {
+      return i;
+    }
+  }
+
+  return existingEntries.length;
+}
+
+/**
+ * Inserts `newEntry` into its chronological person group while keeping other blocks and manual
+ * within-block order intact.
+ */
+export function insertEntryInGroupedOrder<T extends EntryPersonIdentity>(
+  existingGroupEntries: readonly T[],
+  newEntry: T,
+  reportEntries: readonly EntryPersonIdentity[],
+): T[] {
+  const cleanedGroup = existingGroupEntries.filter((entry) => entry.id !== newEntry.id);
+  const cleanedReport = reportEntries.filter((entry) => entry.id !== newEntry.id);
+  const firstEntryByPerson = buildPersonFirstEntryMap(cleanedReport);
+  const insertAt = computeGroupedInsertIndex(cleanedGroup, newEntry, firstEntryByPerson);
+  return [...cleanedGroup.slice(0, insertAt), newEntry, ...cleanedGroup.slice(insertAt)];
+}
+
 /**
  * Builds the deterministic DocumentModel consumed by both DOCX and PDF renderers.
  * Implements PRD FR-7 (grouping & Ser), Q1 (zero-padded date), Q2 (individual Completed By),

@@ -33,6 +33,14 @@ export const SELECT_DAILY_REPORT_FOR_UPDATE = `
   FOR UPDATE
 `;
 
+export const SELECT_DAILY_REPORT_BY_ID_FOR_UPDATE = `
+  SELECT id
+  FROM daily_reports
+  WHERE id = $1
+  LIMIT 1
+  FOR UPDATE
+`;
+
 export const BUMP_DAILY_REPORT_VERSION = `
   UPDATE daily_reports
   SET version = version + 1
@@ -126,12 +134,6 @@ export const DELETE_WORK_GROUP = `
 export const DELETE_DAILY_REPORT = `
   DELETE FROM daily_reports
   WHERE id = $1 AND team_id = $2
-`;
-
-export const SELECT_NEXT_ENTRY_POSITION = `
-  SELECT COALESCE(MAX(position), 0) + 10 AS next_pos
-  FROM work_entries
-  WHERE group_id = $1 AND deleted_at IS NULL
 `;
 
 export const INSERT_WORK_ENTRY = `

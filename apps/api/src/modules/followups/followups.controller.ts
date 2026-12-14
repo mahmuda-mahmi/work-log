@@ -50,9 +50,8 @@ import {
   bumpDailyReportVersion,
   findOrCreateWorkGroup,
   findReportForUpdate,
-  getNextEntryPosition,
   insertIgnoreDailyReport,
-  insertWorkEntry,
+  insertWorkEntriesGrouped,
 } from '../../db/repositories/reports.repo.js';
 import { findTeamSettings } from '../../db/repositories/teams.repo.js';
 
@@ -343,7 +342,6 @@ export class FollowupsController {
         createdByUserId: auth.userId,
       });
 
-      const pos = await getNextEntryPosition(conn, groupId);
       const entryId = uuidv7();
       const nextStatusText = body.statusText?.trim() || existing.statusText;
       const nextLabel = existing.completedByMemberId
@@ -352,15 +350,15 @@ export class FollowupsController {
           ? existing.completedByLabel
           : null;
 
-      await insertWorkEntry(conn, {
-        id: entryId,
-        groupId,
-        statusText: nextStatusText,
-        completedByMemberId: existing.completedByMemberId,
-        completedByLabel: nextLabel,
-        position: pos,
-        createdByUserId: auth.userId,
-      });
+      await insertWorkEntriesGrouped(conn, report.id, groupId, [
+        {
+          id: entryId,
+          statusText: nextStatusText,
+          completedByMemberId: existing.completedByMemberId,
+          completedByLabel: nextLabel,
+          createdByUserId: auth.userId,
+        },
+      ]);
 
       await bumpDailyReportVersion(conn, report.id);
       await archiveFollowupItem(conn, teamId, followupId, auth.userId);

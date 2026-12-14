@@ -4,6 +4,7 @@ import type { DailyReportDto, DictionaryCategory, MemberSummary, WorkEntryDto } 
 import {
   ensurePhysicallyVisitStatus,
   formatPhysicallyVisitEditorText,
+  insertEntryInGroupedOrder,
   isNilCommunicationStatus,
   isPhysicallyVisitCategory,
   PHYSICALLY_VISIT_FIXED_LAST_LINE,
@@ -40,6 +41,7 @@ interface EntryComposerProps {
   dictionary: DictionaryCategory[];
   members: MemberSummary[];
   currentMemberId: string;
+  currentUserId?: string;
   tableSections?: TableSectionOption[];
   disabled?: boolean;
 }
@@ -74,6 +76,7 @@ export function EntryComposer({
   dictionary,
   members,
   currentMemberId,
+  currentUserId,
   tableSections = [],
   disabled = false,
 }: EntryComposerProps) {
@@ -228,12 +231,12 @@ export function EntryComposer({
         members: MemberSummary[];
       }>({ queryKey: ['report', teamId, 'workspace'] });
 
-      const nowIso = new Date().toISOString();
+      const baseNowMs = Date.now();
       const assignees = vars.memberIds.length > 0 ? vars.memberIds : [null];
       const memberMap = new Map(members.map((m) => [m.id, m.displayName]));
 
       const optimisticEntries: WorkEntryDto[] = assignees.map((mId, idx) => ({
-        id: `optimistic-${Date.now()}-${idx}`,
+        id: `optimistic-${baseNowMs}-${idx}`,
         groupId: 'optimistic-group',
         statusText: vars.formattedStatus,
         completedByMemberId: mId,
@@ -241,9 +244,9 @@ export function EntryComposer({
         completedByDisplay: mId ? (memberMap.get(mId) ?? '') : '',
         position: 999_000 + idx,
         version: 1,
-        createdByUserId: null,
-        createdAt: nowIso,
-        updatedAt: nowIso,
+        createdByUserId: currentUserId ?? null,
+        createdAt: new Date(baseNowMs + idx).toISOString(),
+        updatedAt: new Date(baseNowMs + idx).toISOString(),
       }));
 
       queryClient.setQueriesData<{
@@ -253,25 +256,46 @@ export function EntryComposer({
       }>({ queryKey: ['report', teamId, 'workspace'] }, (old) => {
         if (!old) return old;
         const groups = [...old.report.groups];
+        const allReportEntries = groups.flatMap((g) => g.entries);
+        let maxExistingMs = 0;
+        for (const entry of allReportEntries) {
+          const ms = new Date(entry.createdAt).getTime();
+          if (Number.isFinite(ms) && ms > maxExistingMs) {
+            maxExistingMs = ms;
+          }
+        }
+        const safeBaseMs = Math.max(baseNowMs, maxExistingMs + 1);
+        const adjustedOptimistic = optimisticEntries.map((entry, idx) => ({
+          ...entry,
+          createdAt: new Date(safeBaseMs + idx).toISOString(),
+          updatedAt: new Date(safeBaseMs + idx).toISOString(),
+        }));
+
         const idx = groups.findIndex(
           (g) => g.categoryName === vars.cat && g.titleName === vars.title,
         );
         if (idx >= 0) {
           const target = groups[idx]!;
+          let nextEntries = [...target.entries];
+          const runningReportEntries = [...allReportEntries];
+          for (const optEntry of adjustedOptimistic) {
+            nextEntries = insertEntryInGroupedOrder(nextEntries, optEntry, runningReportEntries);
+            runningReportEntries.push(optEntry);
+          }
           groups[idx] = {
             ...target,
-            entries: [...target.entries, ...optimisticEntries],
+            entries: nextEntries,
           };
         } else {
           groups.push({
-            id: `optimistic-group-${Date.now()}`,
+            id: `optimistic-group-${baseNowMs}`,
             categoryId: '',
             categoryName: vars.cat,
             titleId: '',
             titleName: vars.title,
             position: (groups.length + 1) * 10,
             numberingMode: vars.cat.toLowerCase() === 'support' ? 'numbered' : 'plain',
-            entries: optimisticEntries,
+            entries: adjustedOptimistic,
           });
         }
         return {

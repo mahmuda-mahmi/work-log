@@ -1,3 +1,4 @@
+import { insertEntryInGroupedOrder, type EntryPersonIdentity } from '@cghq/document';
 import type {
   DailyReportDto,
   FollowupStatus,
@@ -19,12 +20,12 @@ import {
   INSERT_WORK_ENTRY,
   INSERT_WORK_GROUP,
   SELECT_DAILY_REPORT_BY_DATE,
+  SELECT_DAILY_REPORT_BY_ID_FOR_UPDATE,
   SELECT_DAILY_REPORT_FOR_UPDATE,
   SELECT_EMPTY_COMMUNICATION_GROUPS_BY_REPORT,
   SELECT_FROZEN_FOLLOWUPS_FOR_REPORT,
   SELECT_GROUP_BY_REPORT_CAT_TITLE,
   SELECT_LIVE_FOLLOWUPS_FOR_DATE,
-  SELECT_NEXT_ENTRY_POSITION,
   SELECT_NEXT_GROUP_POSITION,
   SELECT_WORK_ENTRIES_BY_REPORT,
   SELECT_WORK_ENTRY_FOR_EDIT,
@@ -280,9 +281,126 @@ export async function findOrCreateWorkGroup(
   return params.groupId;
 }
 
-export async function getNextEntryPosition(conn: PoolClient, groupId: string): Promise<number> {
-  const res = await conn.query<NextPosRow>(SELECT_NEXT_ENTRY_POSITION, [groupId]);
-  return Number(res.rows[0]?.next_pos ?? 10);
+export async function listActiveWorkEntriesByReport(
+  conn: DbClient,
+  reportId: string,
+): Promise<WorkEntryDto[]> {
+  const res = await conn.query<EntryRow>(SELECT_WORK_ENTRIES_BY_REPORT, [reportId]);
+  return res.rows.map(mapEntryRow);
+}
+
+export interface GroupedEntryInsertSpec {
+  id: string;
+  statusText: string;
+  completedByMemberId: string | null;
+  completedByLabel: string | null;
+  createdByUserId: string | null;
+}
+
+type OrderedEntryRecord = EntryPersonIdentity & {
+  position: number;
+  spec?: GroupedEntryInsertSpec;
+};
+
+async function persistGroupEntryOrder(
+  conn: PoolClient,
+  groupId: string,
+  orderedEntries: readonly OrderedEntryRecord[],
+  forceUpdateId?: string,
+): Promise<void> {
+  for (let i = 0; i < orderedEntries.length; i += 1) {
+    const entry = orderedEntries[i]!;
+    const targetPos = (i + 1) * 10;
+    if (entry.spec) {
+      await insertWorkEntry(conn, {
+        id: entry.spec.id,
+        groupId,
+        statusText: entry.spec.statusText,
+        completedByMemberId: entry.spec.completedByMemberId,
+        completedByLabel: entry.spec.completedByLabel,
+        position: targetPos,
+        createdByUserId: entry.spec.createdByUserId,
+      });
+    } else if (entry.position !== targetPos || entry.id === forceUpdateId) {
+      await updateWorkEntryPosition(conn, groupId, entry.id, targetPos);
+    }
+  }
+}
+
+/**
+ * Inserts new entries into their person's chronological group in `groupId` without
+ * interrupting existing entries of other team members, shifting subsequent positions cleanly.
+ */
+export async function insertWorkEntriesGrouped(
+  conn: PoolClient,
+  reportId: string,
+  groupId: string,
+  entriesToInsert: readonly GroupedEntryInsertSpec[],
+): Promise<void> {
+  if (entriesToInsert.length === 0) return;
+
+  const existingReportEntries = await listActiveWorkEntriesByReport(conn, reportId);
+  let maxExistingMs = 0;
+  for (const existing of existingReportEntries) {
+    const ms = new Date(existing.createdAt).getTime();
+    if (Number.isFinite(ms) && ms > maxExistingMs) {
+      maxExistingMs = ms;
+    }
+  }
+  // Ensure new entries are strictly newer than committed report entries even with clock skew.
+  const baseTimeMs = Math.max(Date.now(), maxExistingMs + 1);
+
+  const reportEntries: EntryPersonIdentity[] = [...existingReportEntries];
+  let groupEntries: OrderedEntryRecord[] = existingReportEntries.filter(
+    (e) => e.groupId === groupId,
+  );
+
+  for (let idx = 0; idx < entriesToInsert.length; idx += 1) {
+    const spec = entriesToInsert[idx]!;
+    const candidate: OrderedEntryRecord = {
+      id: spec.id,
+      completedByMemberId: spec.completedByMemberId,
+      completedByLabel: spec.completedByLabel,
+      createdByUserId: spec.createdByUserId,
+      createdAt: new Date(baseTimeMs + idx).toISOString(),
+      position: (groupEntries.length + 1) * 10,
+      spec,
+    };
+    groupEntries = insertEntryInGroupedOrder(groupEntries, candidate, reportEntries);
+    reportEntries.push(candidate);
+  }
+
+  await persistGroupEntryOrder(conn, groupId, groupEntries);
+}
+
+/**
+ * Repositions an existing entry after its Task Completed By owner changes so it joins the
+ * new owner's chronological group without disturbing unaffected sequences.
+ */
+export async function relocateWorkEntryGrouped(
+  conn: PoolClient,
+  reportId: string,
+  groupId: string,
+  updatedEntry: EntryPersonIdentity,
+): Promise<void> {
+  await conn.query(SELECT_DAILY_REPORT_BY_ID_FOR_UPDATE, [reportId]);
+  const existingReportEntries = await listActiveWorkEntriesByReport(conn, reportId);
+  const existingGroupEntries: OrderedEntryRecord[] = existingReportEntries.filter(
+    (e) => e.groupId === groupId,
+  );
+  const previousPos =
+    existingGroupEntries.find((e) => e.id === updatedEntry.id)?.position ?? -1;
+
+  const nextGroupEntries = insertEntryInGroupedOrder(
+    existingGroupEntries,
+    {
+      ...updatedEntry,
+      position: previousPos,
+    },
+    existingReportEntries,
+  );
+
+  await persistGroupEntryOrder(conn, groupId, nextGroupEntries, updatedEntry.id);
 }
 
 export async function insertWorkEntry(

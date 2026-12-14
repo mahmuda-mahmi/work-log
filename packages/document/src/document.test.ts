@@ -15,7 +15,9 @@ import {
 } from './index.ts';
 import {
   ensurePhysicallyVisitStatus,
+  insertEntryInGroupedOrder,
   updateTextKeepingPhysicallyVisitLastLine,
+  type EntryPersonIdentity,
 } from './model.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -167,5 +169,95 @@ describe('@cghq/document Phase 1 Format Proof', () => {
       followups: [],
     });
     assert.equal(model.mainRows[0]!.status, 'Engineering, Law office.\nGoodwill visit.');
+  });
+
+  it('keeps each person grouped chronologically by first entry time without interrupting others', () => {
+    const makeEntry = (
+      id: string,
+      memberId: string | null,
+      createdAt: string,
+      userId: string | null = memberId ? `user-${memberId}` : null,
+      label: string | null = null,
+    ): EntryPersonIdentity => ({
+      id,
+      completedByMemberId: memberId,
+      completedByLabel: label,
+      createdByUserId: userId,
+      createdAt,
+    });
+
+    const add = (
+      group: EntryPersonIdentity[],
+      allReport: EntryPersonIdentity[],
+      entry: EntryPersonIdentity,
+    ): EntryPersonIdentity[] => {
+      const next = insertEntryInGroupedOrder(group, entry, allReport);
+      allReport.push(entry);
+      return next;
+    };
+
+    const allReportEntries: EntryPersonIdentity[] = [];
+    let supportGroup: EntryPersonIdentity[] = [];
+
+    // Mahmuda 1-3 -> Zahed 4-5 -> Mahmuda 6 -> Sadia 7 -> Zahed 8 -> Sadia 9
+    supportGroup = add(supportGroup, allReportEntries, makeEntry('m1', 'mahmuda', '2026-12-14T09:00:00Z'));
+    supportGroup = add(supportGroup, allReportEntries, makeEntry('m2', 'mahmuda', '2026-12-14T09:01:00Z'));
+    supportGroup = add(supportGroup, allReportEntries, makeEntry('m3', 'mahmuda', '2026-12-14T09:02:00Z'));
+    supportGroup = add(supportGroup, allReportEntries, makeEntry('z1', 'zahed', '2026-12-14T09:05:00Z'));
+    supportGroup = add(supportGroup, allReportEntries, makeEntry('z2', 'zahed', '2026-12-14T09:06:00Z'));
+    supportGroup = add(supportGroup, allReportEntries, makeEntry('m4', 'mahmuda', '2026-12-14T09:07:00Z'));
+    supportGroup = add(supportGroup, allReportEntries, makeEntry('s1', 'sadia', '2026-12-14T09:08:00Z'));
+    supportGroup = add(supportGroup, allReportEntries, makeEntry('z3', 'zahed', '2026-12-14T09:09:00Z'));
+    supportGroup = add(supportGroup, allReportEntries, makeEntry('s2', 'sadia', '2026-12-14T09:10:00Z'));
+
+    assert.deepEqual(
+      supportGroup.map((e) => e.id),
+      ['m1', 'm2', 'm3', 'm4', 'z1', 'z2', 'z3', 's1', 's2'],
+    );
+
+    // Cross-section ordering uses first entry time of the day across the whole report:
+    // Sadia already started at 09:08; Rafiq starts in section 2 at 09:11; then Sadia enters section 2 at 09:15.
+    let visitGroup: EntryPersonIdentity[] = [];
+    visitGroup = add(visitGroup, allReportEntries, makeEntry('r1', 'rafiq', '2026-12-14T09:11:00Z'));
+    visitGroup = add(visitGroup, allReportEntries, makeEntry('s3', 'sadia', '2026-12-14T09:15:00Z'));
+
+    assert.deepEqual(
+      visitGroup.map((e) => e.id),
+      ['s3', 'r1'],
+    );
+
+    // Manual reordering within/across blocks is preserved when new entries arrive later.
+    const manuallyReordered = [
+      supportGroup[4]!, // z1
+      supportGroup[5]!, // z2
+      supportGroup[6]!, // z3
+      supportGroup[1]!, // m2 (moved above m1 manually)
+      supportGroup[0]!, // m1
+      supportGroup[2]!, // m3
+      supportGroup[3]!, // m4
+      supportGroup[7]!, // s1
+      supportGroup[8]!, // s2
+    ];
+    const afterManualAndNewM = insertEntryInGroupedOrder(
+      manuallyReordered,
+      makeEntry('m5', 'mahmuda', '2026-12-14T09:20:00Z'),
+      allReportEntries,
+    );
+    assert.deepEqual(
+      afterManualAndNewM.map((e) => e.id),
+      ['z1', 'z2', 'z3', 'm2', 'm1', 'm3', 'm4', 'm5', 's1', 's2'],
+    );
+
+    // Real entries stay ahead of system-seeded null-author rows (e.g., Officer: Nil).
+    const commSeeded: EntryPersonIdentity[] = [makeEntry('nil1', null, '2026-12-14T08:00:00Z', null)];
+    const commWithEntry = insertEntryInGroupedOrder(
+      commSeeded,
+      makeEntry('m_comm', 'mahmuda', '2026-12-14T09:25:00Z'),
+      allReportEntries,
+    );
+    assert.deepEqual(
+      commWithEntry.map((e) => e.id),
+      ['m_comm', 'nil1'],
+    );
   });
 });

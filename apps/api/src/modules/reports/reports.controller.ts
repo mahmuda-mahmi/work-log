@@ -36,6 +36,7 @@ import {
 } from '@cghq/contracts';
 import {
   ensurePhysicallyVisitStatus,
+  getEntryPersonKey,
   isPhysicallyVisitCategory,
   type ReportEntryInput,
 } from '@cghq/document';
@@ -82,9 +83,9 @@ import {
   findReportForUpdate,
   findWorkEntryForEdit,
   findWorkGroupCategoryAndTitleIds,
-  getNextEntryPosition,
   insertIgnoreDailyReport,
-  insertWorkEntry,
+  insertWorkEntriesGrouped,
+  relocateWorkEntryGrouped,
   softDeleteWorkEntry,
   updateWorkEntryOptimistic,
   updateWorkEntryPosition,
@@ -300,31 +301,28 @@ export class ReportsController {
         createdByUserId: auth.userId,
       });
 
-      let pos = await getNextEntryPosition(conn, groupId);
-
       const assignees: Array<{ memberId: string | null; label: string | null }> =
         body.completedByMemberIds.length > 0
           ? body.completedByMemberIds.map((mId) => ({ memberId: mId, label: null }))
           : [{ memberId: null, label: body.completedByLabel ?? null }];
 
       const isPhysicallyVisit = isPhysicallyVisitCategory(body.categoryName);
-      for (const rawLine of body.statusLines) {
+      const entriesToInsert = body.statusLines.flatMap((rawLine) => {
         const line = isPhysicallyVisit ? ensurePhysicallyVisitStatus(rawLine) : rawLine;
-        for (const assignee of assignees) {
+        return assignees.map((assignee) => {
           const entryId = uuidv7();
-          await insertWorkEntry(conn, {
+          createdIds.push(entryId);
+          return {
             id: entryId,
-            groupId,
             statusText: line,
             completedByMemberId: assignee.memberId,
             completedByLabel: assignee.label,
-            position: pos,
             createdByUserId: auth.userId,
-          });
-          pos += 10;
-          createdIds.push(entryId);
-        }
-      }
+          };
+        });
+      });
+
+      await insertWorkEntriesGrouped(conn, report.id, groupId, entriesToInsert);
 
       await Promise.all([
         bumpDailyReportVersion(conn, report.id),
@@ -384,6 +382,12 @@ export class ReportsController {
       const nextStatusText = isPhysicallyVisitCategory(found.categoryName)
         ? ensurePhysicallyVisitStatus(body.statusText)
         : body.statusText;
+      const beforePersonKey = getEntryPersonKey(found.entry);
+      const afterPersonKey = getEntryPersonKey({
+        completedByMemberId: body.completedByMemberId,
+        completedByLabel: body.completedByLabel,
+        createdByUserId: found.entry.createdByUserId,
+      });
 
       const updated = await updateWorkEntryOptimistic(conn, {
         entryId,
@@ -399,6 +403,14 @@ export class ReportsController {
           code: 'VERSION_CONFLICT',
           message: 'This entry was modified by someone else',
           current: found.entry,
+        });
+      }
+
+      if (beforePersonKey !== afterPersonKey) {
+        await relocateWorkEntryGrouped(conn, found.reportId, found.entry.groupId, {
+          ...found.entry,
+          completedByMemberId: body.completedByMemberId,
+          completedByLabel: body.completedByLabel,
         });
       }
 
